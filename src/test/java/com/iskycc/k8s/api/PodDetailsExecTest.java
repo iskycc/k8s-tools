@@ -68,6 +68,28 @@ public class PodDetailsExecTest {
         assertEquals(4, server.getRequestCount());
     }
 
+    @Test public void exactContainerSearchBindsClientWithoutChoosingAnExecContainer() throws Exception {
+        enqueuePodList("banking-config", "config");
+        PodDetails pod = client.searchPodsByContainerNameDetailed("config").get(0);
+        assertEquals("/api/v1/pods", next().getUrl().encodedPath());
+        assertEquals("web", pod.getPodName());
+        assertThrows(IllegalArgumentException.class, () -> pod.exec("date"));
+        K8sApiClient other = K8sApiClient.builder().apiServer(server.url("/").toString()).token("other-token").build();
+        assertThrows(IllegalArgumentException.class,
+                () -> other.exec(pod, PodExecOptions.builder().container("config").build(), "date"));
+        assertEquals(1, server.getRequestCount());
+        reply("exact-container", "", 0);
+        assertEquals("exact-container", pod.execShell(PodExecOptions.builder().container("config").build(), "printf exact-container").getStdout());
+        RecordedRequest request = next();
+        assertEquals("/api/v1/namespaces/team/pods/web/exec", request.getUrl().encodedPath());
+        assertEquals("config", request.getUrl().queryParameter("container"));
+        assertEquals("Bearer bound-client-token", request.getHeaders().get("Authorization"));
+        assertEquals(2, server.getRequestCount());
+        for (String value : Arrays.asList(new Gson().toJson(pod), pod.toJson().toString(), pod.toString())) {
+            assertFalse(value.contains("bound-client-token")); assertFalse(value.contains("execClient"));
+        }
+    }
+
     @Test public void multipleContainersNeedExplicitSelectionAndSupportInitAndEphemeralNames() throws Exception {
         PodDetails pod = search("app", "sidecar");
         assertThrows(IllegalArgumentException.class, () -> K8sTools.exec(pod, "date"));
@@ -141,6 +163,13 @@ public class PodDetailsExecTest {
     }
 
     private PodDetails search(String... containerNames) throws Exception {
+        enqueuePodList(containerNames);
+        PodDetails pod = client.searchPodsDetailed("web").get(0);
+        assertEquals("/api/v1/pods", next().getUrl().encodedPath());
+        return pod;
+    }
+
+    private void enqueuePodList(String... containerNames) {
         JsonObject resource = JsonParser.parseString("{\"metadata\":{\"namespace\":\"team\",\"name\":\"web\","
                 + "\"annotations\":{\"kubectl.kubernetes.io/default-container\":\"sidecar\"}},\"spec\":{"
                 + "\"initContainers\":[{\"name\":\"init\"}],\"ephemeralContainers\":[{\"name\":\"debugger\"}]}}" ).getAsJsonObject();
@@ -152,9 +181,6 @@ public class PodDetailsExecTest {
         JsonObject list = new JsonObject(); JsonArray items = new JsonArray(); items.add(resource);
         list.add("items", items);
         server.enqueue(new MockResponse.Builder().body(list.toString()).build());
-        PodDetails pod = client.searchPodsDetailed("web").get(0);
-        assertEquals("/api/v1/pods", next().getUrl().encodedPath());
-        return pod;
     }
 
     private RecordedRequest next() throws Exception { return server.takeRequest(2, TimeUnit.SECONDS); }

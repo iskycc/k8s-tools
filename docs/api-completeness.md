@@ -1,6 +1,10 @@
 # 工具库完整性核对
 
-核对对象是单模块 Java 库及 CLI，通用资源接口从 `1.1.0` 起提供，`1.2.0` 增加仅密码 SSH 模式。当前源码的开发构建版本为 `1.6.2-SNAPSHOT`。
+核对对象是单模块 Java 库及 CLI，通用资源接口从 `1.1.0` 起提供，`1.2.0` 增加仅密码 SSH 模式。当前源码的开发构建版本为 `1.6.3-SNAPSHOT`。
+
+## 1.6.3 按容器名精确搜索 Pod
+
+`searchPodsByContainerName` / `searchPodsByContainerNameDetailed` 只匹配普通容器的完整名称，`config` 不会匹配 `banking-config`；跨 namespace 自动分页，返回全部匹配 Pod，详细版保留原客户端绑定。沿用选择器、分页失败及输入校验约定，仍在客户端读取列表后筛选，不按 Pod 名称过滤。调用示例见[搜索 SDK](resource-search.md#按容器名精确搜索-pod)。
 
 ## 1.6.2 类型化 Details 与 PodDetails 执行
 

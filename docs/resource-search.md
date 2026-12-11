@@ -1,8 +1,8 @@
 # 跨全部 namespace 搜索资源（1.6.0 起）
 
-入口是 `K8sApiClient`，不需要传 namespace。每种资源都有简易版和详细版，均返回全部名称匹配项的 `List`，没有匹配时返回空 List。通过已有 API 凭据或 [SSH/Redis](redis-cache.md)创建 `client`。
+入口是 `K8sApiClient`，不需要传 namespace。每种资源都有按名称关键词搜索的简易版和详细版，均返回全部匹配项的 `List`，没有匹配时返回空 List。`1.6.3` 另提供 [Pod 容器名精确搜索](#按容器名精确搜索-pod)。通过已有 API 凭据或 [SSH/Redis](redis-cache.md)创建 `client`。
 
-**`1.6.2` 新增类型化详细结果，`1.6.1` 不包含这些子类。** 按 [Maven 配置](maven-usage.md)引用 `io.github.iskycc:k8s-tools:1.6.2`，发布完成后可下载；也可本地 `mvn install` 后引用 `1.6.2-SNAPSHOT`。`1.6.0`、`1.6.1` 的具体资源详细搜索均返回 `List<ResourceDetails>`；`1.6.2` 改为 `List<PodDetails>` 等具体类型。旧代码的 `List<ResourceDetails>` 变量需改为对应子类列表，或 `List<? extends ResourceDetails>`；不能将 `List<PodDetails>` 直接赋给 `List<ResourceDetails>`。通用方法 `searchResourcesDetailed` 的返回类型保持不变。
+**`1.6.2` 新增类型化详细结果，`1.6.1` 不包含这些子类。** 按 [Maven 配置](maven-usage.md)引用 `io.github.iskycc:k8s-tools:1.6.3`，发布完成后可下载；也可本地 `mvn install` 后引用 `1.6.3-SNAPSHOT`。`1.6.0`、`1.6.1` 的具体资源详细搜索均返回 `List<ResourceDetails>`；`1.6.2` 改为 `List<PodDetails>` 等具体类型。旧代码的 `List<ResourceDetails>` 变量需改为对应子类列表，或 `List<? extends ResourceDetails>`；不能将 `List<PodDetails>` 直接赋给 `List<ResourceDetails>`。通用方法 `searchResourcesDetailed` 的返回类型保持不变。
 
 ## 最小调用
 
@@ -34,9 +34,43 @@ List<ServiceDetails> serviceDetails = client.searchServicesDetailed("gateway");
 
 `getPodName()` 是 `getName()` 的别名，底层只保存一份名称。`getContainerNames()` 只包含 `spec.containers` 的普通容器，不包含 init/ephemeral 容器。简易结果不保留原始 JSON，容器名称列表不可修改；结果的外层 List 可由调用方自行排序或筛选。
 
+## 按容器名精确搜索 Pod
+
+新增 `searchPodsByContainerName` 与 `searchPodsByContainerNameDetailed`，只对 `spec.containers[].name` 做区分大小写的完整相等匹配。搜索 `config` 会返回包含普通容器 `config` 的 Pod，不会因为容器叫 `banking-config`、Pod 名称包含 `config` 或标签包含 `config` 而命中。init/ephemeral 容器不参与匹配。
+
+这两个入口从 `1.6.3` 起提供。
+
+```java
+import com.iskycc.k8s.api.ListOptions;
+import com.iskycc.k8s.api.PodExecOptions;
+import com.iskycc.k8s.api.PodExecResult;
+import com.iskycc.k8s.api.model.PodDetails;
+import com.iskycc.k8s.api.model.PodSummary;
+import java.util.List;
+
+// 简易版：namespace、Pod 名称、全部普通容器名。
+List<PodSummary> summaries = client.searchPodsByContainerName("config");
+
+// 详细版：保留完整 Pod 快照，绑定查询时的客户端。
+ListOptions options = ListOptions.builder().limit(100).build();
+List<PodDetails> pods = client.searchPodsByContainerNameDetailed("config", options);
+if (pods.size() != 1) {
+    throw new IllegalStateException("请先从匹配结果中选定唯一 Pod");
+}
+PodDetails pod = pods.get(0);
+PodExecResult result = pod.execShell(
+        PodExecOptions.builder().container("config").build(), "ls -al /tmp");
+System.out.print(result.getStdout());
+System.err.print(result.getStderr());
+```
+
+两个方法均提供 `(String containerName)` 和 `(String containerName, ListOptions options)` 重载。跨全部 namespace 返回全部匹配的 Pod；同一个 Pod 即使有多个容器也只返回一项。同名容器可能存在于多个 Pod，精确匹配不保证唯一结果，也不会自动过滤状态或删除中的 Pod。执行时仍由调用方选定目标，多容器 Pod 必须通过 `PodExecOptions.container` 指定容器。
+
+实现会分页读取 Pod 列表后在客户端比较容器名，不经过 Pod 名称关键词筛选。默认每页 100 条，`limit` 只控制页大小；支持原有 label/field selector 缩小候选范围，禁止传入 `continueToken`，分页失败不会返回部分结果。容器名不能为 null/空白，不自动去除首尾空白，也不解释通配符或正则。原有 `searchPods` / `searchPodsDetailed` 继续按 Pod 名称子串搜索。
+
 ## 公共方法清单
 
-下列方法都有 `(String keyword)` 和 `(String keyword, ListOptions options)` 两个重载。详细版返回对应子类的 List，全部子类继承 `ResourceDetails`；Deployment、StatefulSet、DaemonSet、ReplicaSet、Job 还共享中间类 `WorkloadDetails` 的 Pod 模板读取方法。
+下列按资源名称搜索的方法都有 `(String keyword)` 和 `(String keyword, ListOptions options)` 两个重载。详细版返回对应子类的 List，全部子类继承 `ResourceDetails`；Deployment、StatefulSet、DaemonSet、ReplicaSet、Job 还共享中间类 `WorkloadDetails` 的 Pod 模板读取方法。
 
 | 资源 | 简易版 | 详细版 | 简易 List 元素 | 详细 List 元素 |
 | --- | --- | --- | --- | --- |
@@ -138,7 +172,7 @@ for (PodDetails pod : client.searchPodsDetailed("nginx")) {
 
 ## 匹配、分页与权限
 
-- 只对 `metadata.name` 做区分大小写的字面子串匹配；不是正则表达式，也不搜索 namespace、label 或配置内容。`"web"` 会同时返回 `web`、`web-api`，不同 namespace 的同名对象都保留。
+- 按资源名称搜索的接口只对 `metadata.name` 做区分大小写的字面子串匹配；不是正则表达式，也不搜索 namespace、label 或配置内容。`"web"` 会同时返回 `web`、`web-api`，不同 namespace 的同名对象都保留。容器名精确搜索使用上文的独立入口。
 - SDK 不优先返回完整名称，不要求唯一命中，也不默认过滤 Pending/Failed/删除中的 Pod。空白关键词拒绝；列出所有对象使用 `client.resource(definition).inAllNamespaces().listAll(...)`。
 - 每次调用只搜索一种资源。返回顺序沿用服务端分页顺序，不承诺固定排序。简易和详细方法是各自独立的查询，两次调用之间资源可能发生变化。
 - 无 options 或传 null 时请求每页 100 条，并自动跟随 continue，返回所有匹配项。`limit` 仅控制每页数量，不限制最终结果数量；显式 options 未设 limit 时由服务端决定页大小。禁止传入 continueToken，避免从中间页搜索导致漏项。

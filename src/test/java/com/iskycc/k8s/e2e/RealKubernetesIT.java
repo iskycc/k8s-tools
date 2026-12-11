@@ -143,6 +143,20 @@ public class RealKubernetesIT {
                 assertEquals(Collections.singletonList("app"), deployment.getContainerNames());
             }
             assertTrue(client.searchPods(name + "-absent", options).isEmpty());
+            // 容器名与 Pod 名称独立；前缀相似的容器不能混入精确结果。
+            for (String ns : Arrays.asList(namespace, secondNamespace)) {
+                client.pods(ns).create(json("{\"metadata\":{\"name\":\"worker\",\"labels\":{\"container-search\":\"" + name
+                        + "\"}},\"spec\":{\"terminationGracePeriodSeconds\":0,\"containers\":["
+                        + "{\"name\":\"banking-config\",\"image\":\"registry.k8s.io/pause:3.10\"},"
+                        + "{\"name\":\"config\",\"image\":\"registry.k8s.io/pause:3.10\"}]}}"));
+            }
+            client.pods(namespace).create(json("{\"metadata\":{\"name\":\"config\",\"labels\":{\"container-search\":\"" + name
+                    + "\"}},\"spec\":{\"terminationGracePeriodSeconds\":0,\"containers\":["
+                    + "{\"name\":\"banking-config\",\"image\":\"registry.k8s.io/pause:3.10\"}]}}"));
+            ListOptions containerOptions = ListOptions.builder().limit(1).labelSelector("container-search=" + name).build();
+            assertSearchIdentities(client.searchPodsByContainerName("config", containerOptions), "worker", secondNamespace);
+            assertSearchIdentities(client.searchPodsByContainerNameDetailed("config", containerOptions), "worker", secondNamespace);
+            assertTrue(client.searchPodsByContainerName("conf", containerOptions).isEmpty());
         } finally {
             client.namespaces().deleteIfExists(secondNamespace, DeleteOptions.builder()
                     .propagationPolicy(DeleteOptions.PropagationPolicy.Background).build());
@@ -194,6 +208,10 @@ public class RealKubernetesIT {
         assertEquals("sidecar\n", selected.execShell(PodExecOptions.builder().container("sidecar").build(),
                 "printenv CONTAINER_NAME").getStdout());
         assertEquals("client", direct.exec(selected, main, "printf", "%s", "client").getStdout());
+        ListOptions selectedNamespace = ListOptions.builder().fieldSelector("metadata.namespace=" + namespace).build();
+        PodDetails containerSelected = direct.searchPodsByContainerNameDetailed("main", selectedNamespace).get(0);
+        assertEquals("exec-target", containerSelected.getPodName());
+        assertEquals("container-search", containerSelected.exec(main, "printf", "%s", "container-search").getStdout());
         PodExecResult literal = direct.exec(namespace, "exec-target", main, "printf", "%s", "a b;$(echo unsafe)&中文");
         assertEquals(0, literal.getExitCode());
         assertEquals("a b;$(echo unsafe)&中文", literal.getStdout());
@@ -226,6 +244,9 @@ public class RealKubernetesIT {
         PodDetails sshPod = client.searchPodsDetailed("exec-target").stream()
                 .filter(pod -> namespace.equals(pod.getNamespace())).findFirst().get();
         assertEquals("bound-ssh", K8sTools.exec(sshPod, sshExec, "printf", "%s", "bound-ssh").getStdout());
+        PodDetails sshContainerSelected = client.searchPodsByContainerNameDetailed("main", selectedNamespace).get(0);
+        assertEquals("exec-target", sshContainerSelected.getPodName());
+        assertEquals("container-search-ssh", sshContainerSelected.exec(sshExec, "printf", "%s", "container-search-ssh").getStdout());
         assertEquals("a b;$(echo unsafe)&中文", client.exec(namespace, "exec-target", sshExec,
                 "printf", "%s", "a b;$(echo unsafe)&中文").getStdout());
         PodExecResult sshFailure = client.execShell(namespace, "exec-target", sshExec,

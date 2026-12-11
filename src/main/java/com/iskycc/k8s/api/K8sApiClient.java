@@ -388,6 +388,26 @@ public class K8sApiClient {
         return ResourceSearch.search(this, K8sResources.PODS, keyword, options, item -> new PodDetails(item, this));
     }
 
+    /** 跨全部 namespace 精确匹配普通容器名；不按 Pod 名称匹配，返回全部匹配的 Pod。 */
+    public List<PodSummary> searchPodsByContainerName(String containerName) {
+        return searchPodsByContainerName(containerName, null);
+    }
+
+    /** 仅匹配 spec.containers 的完整名称，区分大小写；自动分页，禁止 continueToken。 */
+    public List<PodSummary> searchPodsByContainerName(String containerName, ListOptions options) {
+        return ResourceSearch.searchPodsByContainerName(this, containerName, options, PodSummary::fromJson);
+    }
+
+    /** 按普通容器名精确搜索的详细版，结果绑定当前客户端，可直接调用 PodDetails.exec。 */
+    public List<PodDetails> searchPodsByContainerNameDetailed(String containerName) {
+        return searchPodsByContainerNameDetailed(containerName, null);
+    }
+
+    /** 保留完整 Pod 快照及原客户端；多容器 Pod 执行时仍须显式指定容器。 */
+    public List<PodDetails> searchPodsByContainerNameDetailed(String containerName, ListOptions options) {
+        return ResourceSearch.searchPodsByContainerName(this, containerName, options, item -> new PodDetails(item, this));
+    }
+
     /** 跨全部 namespace 搜索 ConfigMap，返回全部简易结果。 */
     public List<ResourceSummary> searchConfigMaps(String keyword) { return searchConfigMaps(keyword, null); }
     /** 简易版，允许通过 ListOptions 筛选和设置每页数量。 */
