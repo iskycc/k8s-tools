@@ -136,7 +136,7 @@ public class K8sApiClient {
         this.insecureConfigured = b.insecureSkipTlsVerify;
         this.tlsSettings = new TlsSettings(buildSslContext(b),
                 b.insecureSkipTlsVerify ? INSECURE_HOSTNAME_VERIFIER : new DefaultHostnameVerifier());
-        LOG.info("API 客户端就绪 server={} tls={} autoFallback={} connectTimeoutMs={} readTimeoutMs={}",
+        LogSupport.debug(LOG, "API 客户端就绪 server={} tls={} autoFallback={} connectTimeoutMs={} readTimeoutMs={}",
                 LogSupport.endpoint(apiServer), insecureConfigured ? "insecure" : "verify",
                 tlsAutoFallback, connectTimeoutMs, readTimeoutMs);
     }
@@ -1006,14 +1006,18 @@ public class K8sApiClient {
             ServiceTokenFetcher.Options effective = options == null
                     ? new ServiceTokenFetcher.Options() : options.copy();
             long started = System.nanoTime();
-            LOG.info("SSH 客户端初始化 host={} managedRedis={} redisEndpoint={} refreshCache={}",
-                    LogSupport.field(config.getHost()), redisUri != null,
-                    redisUri == null ? "-" : LogSupport.endpoint(redisUri.toString()), refreshCache);
+            String host = LogSupport.field(config.getHost());
+            String redisEndpoint = redisUri == null ? "-" : LogSupport.endpoint(redisUri.toString());
+            LogSupport.debug(LOG, "SSH 客户端初始化 host={} managedRedis={} redisEndpoint={} refreshCache={}",
+                    host, redisUri != null, redisEndpoint, refreshCache);
             // 仅初始化期间需要 Redis；返回的客户端不持有池或 Redis 密码。
+            boolean fetchingCredentials = false;
             try (JedisPool pool = redisUri == null ? null : new JedisPool(redisUri)) {
                 if (pool != null) { effective.redisCache(new RedisServiceTokenCache(pool)); }
+                fetchingCredentials = true;
                 try (ServiceTokenFetcher fetcher = new ServiceTokenFetcher(config, effective)) {
                     MasterInfo info = refreshCache ? fetcher.refresh() : fetcher.fetch();
+                    fetchingCredentials = false;
                     boolean skipTls = !insecureConfiguredExplicitly || insecureSkipTlsVerify;
                     return K8sApiClient.builder().apiServer(info.getApiServerUrl()).token(info.getToken())
                             .caCertPem(skipTls ? null : info.getCaCertPem())
@@ -1022,12 +1026,17 @@ public class K8sApiClient {
                             .execSshConfig(execSshConfig == null ? config : execSshConfig).build();
                 }
             } catch (RuntimeException e) {
-                LOG.error("SSH 客户端初始化失败 host={} elapsedMs={} errorType={}",
-                        LogSupport.field(config.getHost()), LogSupport.elapsedMs(started), LogSupport.errorType(e));
+                String format = "SSH 客户端初始化失败 host={} redisEndpoint={} elapsedMs={} errorType={}";
+                Object[] details = {host, redisEndpoint, LogSupport.elapsedMs(started), LogSupport.errorType(e)};
+                if (fetchingCredentials) {
+                    LogSupport.debug(LOG, format, details);
+                } else {
+                    LOG.error(format, details);
+                }
                 throw e;
             } finally {
                 LogSupport.debug(LOG, "SSH 客户端初始化结束 host={} elapsedMs={}",
-                        LogSupport.field(config.getHost()), LogSupport.elapsedMs(started));
+                        host, LogSupport.elapsedMs(started));
             }
         }
 

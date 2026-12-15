@@ -31,7 +31,8 @@ public final class MockRedisServer implements Closeable {
     private final List<String> commands = new ArrayList<String>();
     private List<String> authArguments = Collections.emptyList();
     private int selectedDatabase;
-    private volatile String failingCommand;
+    private String failingCommand;
+    private String failureReply;
 
     public MockRedisServer() throws IOException {
         server = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
@@ -56,7 +57,11 @@ public final class MockRedisServer implements Closeable {
     public synchronized List<String> getCommands() { return new ArrayList<String>(commands); }
     public synchronized List<String> getAuthArguments() { return new ArrayList<String>(authArguments); }
     public synchronized int getSelectedDatabase() { return selectedDatabase; }
-    public void failCommand(String name) { failingCommand = name; }
+    public void failCommand(String name) { failCommand(name, "ERR simulated Redis failure"); }
+    public synchronized void failCommand(String name, String reply) {
+        failingCommand = name;
+        failureReply = reply;
+    }
 
     private void serve(Socket client) {
         try (Socket socket = client; InputStream input = new BufferedInputStream(socket.getInputStream())) {
@@ -94,7 +99,7 @@ public final class MockRedisServer implements Closeable {
         String command = args.get(0).toUpperCase(java.util.Locale.ROOT);
         commands.add(command);
         if (command.equals(failingCommand)) {
-            write(output, "-ERR simulated Redis failure\r\n");
+            write(output, "-" + failureReply + "\r\n");
             return;
         }
         switch (command) {

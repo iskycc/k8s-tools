@@ -5,6 +5,7 @@ import com.google.gson.JsonObject;
 import com.iskycc.k8s.internal.LogSupport;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import redis.clients.jedis.exceptions.JedisException;
 
 import java.io.Closeable;
 import java.net.URI;
@@ -75,13 +76,14 @@ public class ServiceTokenFetcher implements Closeable {
         String master = LogSupport.field(sshConfig.getHost());
         try {
             options.validate();
-            LOG.info("集群凭据获取开始 master={} namespace={} serviceAccount={} cacheEnabled={}",
+            LogSupport.debug(LOG, "集群凭据获取开始 master={} namespace={} serviceAccount={} cacheEnabled={}",
                     master, options.serviceAccountNamespace, options.serviceAccount, options.redisCache != null);
             if (options.redisCache != null) {
                 stage = "cache.read";
                 MasterInfo cached = options.redisCache.load(sshConfig.getHost(), options.cacheContext());
                 if (cached != null) {
-                    LOG.info("集群凭据获取完成 master={} source=redis elapsedMs={}", master, LogSupport.elapsedMs(started));
+                    LogSupport.debug(LOG, "集群凭据获取完成 master={} source=redis elapsedMs={}",
+                            master, LogSupport.elapsedMs(started));
                     return cached;
                 }
             }
@@ -103,23 +105,43 @@ public class ServiceTokenFetcher implements Closeable {
                 stage = "cache.write";
                 options.redisCache.save(sshConfig.getHost(), options.cacheContext(), info);
             }
-            LOG.info("集群凭据获取完成 master={} source=ssh server={} caPresent={} elapsedMs={}",
+            LogSupport.debug(LOG, "集群凭据获取完成 master={} source=ssh server={} caPresent={} elapsedMs={}",
                     master, LogSupport.endpoint(apiServer), caPem != null, LogSupport.elapsedMs(started));
             return info;
         } catch (RuntimeException e) {
-            LOG.error("集群凭据获取失败 master={} namespace={} serviceAccount={} stage={} elapsedMs={} errorType={}",
-                    master, LogSupport.field(options.serviceAccountNamespace), LogSupport.field(options.serviceAccount),
-                    stage, LogSupport.elapsedMs(started), LogSupport.errorType(e));
+            logFailure(master, stage, started, e);
             throw e;
         } finally {
             close();
         }
     }
 
+    private void logFailure(String master, String stage, long started, RuntimeException error) {
+        String format = "集群凭据获取失败 master={} namespace={} serviceAccount={} stage={} elapsedMs={} errorType={}";
+        Object[] details = {master, LogSupport.field(options.serviceAccountNamespace),
+                LogSupport.field(options.serviceAccount), stage, LogSupport.elapsedMs(started), LogSupport.errorType(error)};
+        // 底层已记录连接或 Redis 操作的具体错误，获取阶段仅用于调试。
+        boolean sshFailureLogged = "ssh.connect".equals(stage)
+                && ssh.getClass() == SshExecutor.class && error.getCause() != null;
+        boolean redisFailureLogged = ("cache.read".equals(stage) || "cache.write".equals(stage))
+                && error.getCause() instanceof JedisException;
+        if (sshFailureLogged || redisFailureLogged) {
+            LogSupport.debug(LOG, format, details);
+        } else {
+            LOG.error(format, details);
+        }
+    }
+
     /** 删除 Redis 中的旧凭据后重新通过 SSH 获取；不会重放此前的 API 请求。 */
     public MasterInfo refresh() {
-        options.validate();
-        LOG.info("显式刷新集群凭据 master={}", LogSupport.field(sshConfig.getHost()));
+        long started = System.nanoTime();
+        try {
+            options.validate();
+        } catch (IllegalArgumentException e) {
+            logFailure(LogSupport.field(sshConfig.getHost()), "validate", started, e);
+            throw e;
+        }
+        LogSupport.debug(LOG, "显式刷新集群凭据 master={}", LogSupport.field(sshConfig.getHost()));
         invalidateCache();
         return fetch();
     }
@@ -147,7 +169,7 @@ public class ServiceTokenFetcher implements Closeable {
         ExecResult create = ssh.exec("kubectl create serviceaccount " + sa + " -n " + ns,
                 options.commandTimeoutMs);
         if (create.isSuccess()) {
-            LOG.info("已创建 ServiceAccount namespace={} name={}", ns, sa);
+            LogSupport.debug(LOG, "已创建 ServiceAccount namespace={} name={}", ns, sa);
             return false;
         }
         if (isAlreadyExists(create)) {
@@ -326,7 +348,7 @@ public class ServiceTokenFetcher implements Closeable {
      */
     private String fetchApiServerUrl() {
         if (options.apiServerOverride != null && !options.apiServerOverride.trim().isEmpty()) {
-            LOG.info("API 地址已确定 source=override server={}", LogSupport.endpoint(options.apiServerOverride));
+            LogSupport.debug(LOG, "API 地址已确定 source=override server={}", LogSupport.endpoint(options.apiServerOverride));
             return options.apiServerOverride.trim();
         }
         // 1) 当前 kubeconfig
@@ -334,7 +356,7 @@ public class ServiceTokenFetcher implements Closeable {
                 + " -o jsonpath={.clusters[0].cluster.server}", options.commandTimeoutMs);
         String url = normalizeDiscoveredUrl(r.getStdout());
         if (r.isSuccess() && url != null) {
-            LOG.info("API 地址已发现 source=kubeconfig server={}", LogSupport.endpoint(url));
+            LogSupport.debug(LOG, "API 地址已发现 source=kubeconfig server={}", LogSupport.endpoint(url));
             return url;
         }
         LogSupport.debug(LOG, "API 地址发现继续下一来源 source=kubeconfig exitCode={} validUrl={}", r.getExitCode(), url != null);
@@ -343,12 +365,12 @@ public class ServiceTokenFetcher implements Closeable {
                 options.commandTimeoutMs);
         url = normalizeDiscoveredUrl(conf.getStdout());
         if (conf.isSuccess() && url != null) {
-            LOG.info("API 地址已发现 source=admin-conf server={}", LogSupport.endpoint(url));
+            LogSupport.debug(LOG, "API 地址已发现 source=admin-conf server={}", LogSupport.endpoint(url));
             return url;
         }
         // 3) 兜底：按 master 默认 6443 端口推断
         url = urlForHost("https", sshConfig.getHost().trim(), 6443);
-        LOG.warn("API 地址发现使用默认端口 source=fallback server={}", LogSupport.endpoint(url));
+        LogSupport.debug(LOG, "API 地址发现使用默认端口 source=fallback server={}", LogSupport.endpoint(url));
         return url;
     }
 

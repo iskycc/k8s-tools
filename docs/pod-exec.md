@@ -1,6 +1,6 @@
 # 在 Pod 容器中执行命令
 
-从 **`1.5.5`** 起提供 `K8sApiClient.exec` / `execShell`、版本判断及 SSH 回退。业务项目引用 `io.github.iskycc:k8s-tools:1.6.3`，配置见 [Maven 指南](maven-usage.md)；`1.5.2` 不含这些接口。从源码构建时可执行 `mvn clean install` 并引用本地 `1.6.3-SNAPSHOT`，本次不发布该快照。
+从 **`1.5.5`** 起提供 `K8sApiClient.exec` / `execShell`、版本判断及 SSH 回退。业务项目引用 `io.github.iskycc:k8s-tools:1.7.0`，配置见 [Maven 指南](maven-usage.md)；`1.5.2` 不含这些接口。从源码构建时可执行 `mvn clean install` 并引用本地 `1.7.0-SNAPSHOT`，本次不发布该快照。
 
 需要先通过关键词查找 Pod，再执行命令或容器内测试脚本时，参见[完整 main 示例](examples/pod-search-exec.md)与 [Java 源码](examples/K8sPodSearchExecExample.java)。
 
@@ -212,14 +212,14 @@ Exec 复用客户端当前的 token、CA 和 TLS 校验模式，但自身**不�
 
 严格模式下建议显式提供 CA。未提供 CA 时，WebSocket/版本探测使用 JVM 信任库，远端 kubectl 使用其系统信任库；仅导入本地 JVM 的私有 CA 不会自动传到 SSH 主机。
 
-每次选定通道后、连接执行前打印一条 INFO，自动选择和手动指定都覆盖，例如：
+每次选定通道都会在连接前记录一条 INFO，涵盖自动选择和手动指定。关闭 DEBUG 时仍可通过应用的 INFO 级别查看。
 
 ```text
 Pod exec 执行通道 transport=WEBSOCKET mode=AUTO version=1.31 server=https://127.0.0.1:6443 namespace=default pod=my-pod container=-
-Pod exec 执行通道 transport=SSH mode=AUTO version=1.30 server=https://127.0.0.1:6443 namespace=default pod=my-pod container=-
+Pod exec 执行通道 transport=SSH mode=AUTO version=1.30 server=https://127.0.0.1:6443 namespace=default pod=my-pod container=app
 ```
 
-`transport` 是实际选择的通道，`mode` 是传入的选项，未探测版本时 `version=-`。参数校验或版本探测失败、尚未选定通道时不打印此行。关闭全局 DEBUG 开关仍保留该 INFO（应用日志配置需允许 INFO）；它表示准备使用该通道，不表示命令已执行成功。
+`transport` 是实际选择的通道，`mode` 是传入的选项，未探测版本时 `version=-`。旧字符串重载未指定容器时显示 `container=-`。通道日志表示已完成选择，执行结果由退出码或异常提供。
 
 调用细节为 DEBUG，失败为 WARN，WebSocket 另有 execId；不记录命令、token、输出或远端错误正文。调试日志沿用 [全局开关](logging.md)。业务方如自行记录输出或异常正文，应自行控制敏感数据。
 

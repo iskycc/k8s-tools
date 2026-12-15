@@ -63,7 +63,7 @@ public class SshExecutor implements Closeable {
         }
         long started = System.nanoTime();
         String stage = "connect";
-        LOG.info("SSH 连接开始 host={} port={} user={} passwordOnly={} timeoutMs={}",
+        LogSupport.debug(LOG, "SSH 连接开始 host={} port={} user={} passwordOnly={} timeoutMs={}",
                 LogSupport.field(config.getHost()), config.getPort(), LogSupport.field(config.getUsername()),
                 config.isPasswordOnly(), config.getConnectTimeoutMs());
         try {
@@ -97,7 +97,7 @@ public class SshExecutor implements Closeable {
             s.auth().verify(config.getConnectTimeoutMs());
             this.session = s;
             checkCancelled();
-            LOG.info("SSH 连接成功 host={} port={} elapsedMs={}",
+            LogSupport.debug(LOG, "SSH 连接成功 host={} port={} elapsedMs={}",
                     LogSupport.field(config.getHost()), config.getPort(), LogSupport.elapsedMs(started));
         } catch (K8sToolsException e) {
             logConnectFailure(stage, started, e);
@@ -113,8 +113,20 @@ public class SshExecutor implements Closeable {
     }
 
     private void logConnectFailure(String stage, long started, Exception error) {
-        LOG.error("SSH 连接失败 host={} port={} stage={} elapsedMs={} errorType={}",
-                LogSupport.field(config.getHost()), config.getPort(), stage,
+        String summary;
+        switch (stage) {
+            case "authenticate":
+                summary = "SSH 鉴权失败";
+                break;
+            case "load-key":
+                summary = "SSH 私钥读取失败";
+                break;
+            default:
+                summary = "SSH 连接失败";
+        }
+        LOG.error("{} host={} port={} user={} stage={} passwordOnly={} timeoutMs={} elapsedMs={} errorType={}",
+                summary, LogSupport.field(config.getHost()), config.getPort(), LogSupport.field(config.getUsername()),
+                stage, config.isPasswordOnly(), config.getConnectTimeoutMs(),
                 LogSupport.elapsedMs(started), LogSupport.errorType(error));
     }
 

@@ -1,6 +1,10 @@
 # 工具库完整性核对
 
-核对对象是单模块 Java 库及 CLI，通用资源接口从 `1.1.0` 起提供，`1.2.0` 增加仅密码 SSH 模式。当前源码的开发构建版本为 `1.6.3-SNAPSHOT`。
+核对对象是单模块 Java 库及 CLI，通用资源接口从 `1.1.0` 起提供，`1.2.0` 增加仅密码 SSH 模式。当前源码的开发构建版本为 `1.7.0-SNAPSHOT`。
+
+## 1.7.0 精简默认诊断日志
+
+SSH 初始化、集群凭据获取和 Redis 缓存操作放在 DEBUG。Pod Exec 通道保留 INFO，每次选定通道时记录 Pod 名和容器名。Redis 与 SSH 故障按失败原因和阶段提示。说明见[日志指南](logging.md)。
 
 ## 1.6.3 按容器名精确搜索 Pod
 
@@ -22,7 +26,7 @@
 
 `K8sApiClient.exec` / `execShell` 返回 stdout、stderr 和退出码；有 SSH 配置时，AUTO 在执行前探测版本，低于 1.31 使用 SSH/kubectl，其他版本使用 WebSocket；无 SSH 配置则直连 WebSocket。支持容器选择、总超时、输出上限和中断，不在失败后切换通道重放命令，不触发 TLS 降级。无 stdin/TTY 交互功能，详见 [调用指南](pod-exec.md)。
 
-`K8sLogging` 默认关闭 DEBUG，可通过 JVM 属性或运行时方法切换；INFO/WARN/ERROR 保留，每次选定 Exec 通道打印一行 INFO。配置见 [日志指南](logging.md)。
+`K8sLogging` 默认关闭 DEBUG，可通过 JVM 属性或运行时方法切换。配置见 [日志指南](logging.md)。
 
 ## 1.5.0 客户端托管 Redis
 

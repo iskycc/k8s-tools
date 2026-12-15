@@ -2,7 +2,7 @@
 
 入口是 `K8sApiClient`，不需要传 namespace。每种资源都有按名称关键词搜索的简易版和详细版，均返回全部匹配项的 `List`，没有匹配时返回空 List。`1.6.3` 另提供 [Pod 容器名精确搜索](#按容器名精确搜索-pod)。通过已有 API 凭据或 [SSH/Redis](redis-cache.md)创建 `client`。
 
-**`1.6.2` 新增类型化详细结果，`1.6.1` 不包含这些子类。** 按 [Maven 配置](maven-usage.md)引用 `io.github.iskycc:k8s-tools:1.6.3`，发布完成后可下载；也可本地 `mvn install` 后引用 `1.6.3-SNAPSHOT`。`1.6.0`、`1.6.1` 的具体资源详细搜索均返回 `List<ResourceDetails>`；`1.6.2` 改为 `List<PodDetails>` 等具体类型。旧代码的 `List<ResourceDetails>` 变量需改为对应子类列表，或 `List<? extends ResourceDetails>`；不能将 `List<PodDetails>` 直接赋给 `List<ResourceDetails>`。通用方法 `searchResourcesDetailed` 的返回类型保持不变。
+**`1.6.2` 新增类型化详细结果，`1.6.1` 不包含这些子类。** 按 [Maven 配置](maven-usage.md)引用 `io.github.iskycc:k8s-tools:1.7.0`，发布完成后可下载；也可本地 `mvn install` 后引用 `1.7.0-SNAPSHOT`。`1.6.0`、`1.6.1` 的具体资源详细搜索均返回 `List<ResourceDetails>`；`1.6.2` 改为 `List<PodDetails>` 等具体类型。旧代码的 `List<ResourceDetails>` 变量需改为对应子类列表，或 `List<? extends ResourceDetails>`；不能将 `List<PodDetails>` 直接赋给 `List<ResourceDetails>`。通用方法 `searchResourcesDetailed` 的返回类型保持不变。
 
 ## 最小调用
 

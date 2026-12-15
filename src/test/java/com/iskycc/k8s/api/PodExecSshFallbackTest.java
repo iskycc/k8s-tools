@@ -281,7 +281,7 @@ public class PodExecSshFallbackTest {
             version("v1.30.0"); client().execShell("default", "pod", "private-command");
             version("v1.31.0"); websocket(); client().execShell("default", "pod", "private-command");
             client().execShell("default", "pod",
-                    PodExecOptions.builder().transport(PodExecOptions.Transport.SSH).build(), "private-command");
+                    PodExecOptions.builder().transport(PodExecOptions.Transport.SSH).container("app").build(), "private-command");
             websocket(); client().execShell("default", "pod",
                     PodExecOptions.builder().transport(PodExecOptions.Transport.WEBSOCKET).build(), "private-command");
         } finally { System.setErr(saved); K8sLogging.setDebugEnabled(old); }
@@ -291,8 +291,9 @@ public class PodExecSshFallbackTest {
                 "WEBSOCKET mode=AUTO version=1.31", "SSH mode=SSH version=-", "WEBSOCKET mode=WEBSOCKET version=-")) {
             assertTrue(logs.contains("INFO com.iskycc.k8s.api.K8sApiClient - Pod exec 执行通道 transport=" + route));
         }
+        assertTrue(logs.contains("namespace=default pod=pod container=app"));
         assertTrue(logs.contains("namespace=default pod=pod container=-"));
-        assertFalse(logs.contains(" DEBUG "));
+        assertFalse(logs.contains(" DEBUG com.iskycc.k8s"));
         for (String secret : Arrays.asList("api-secret", "ssh-secret", "private-command", "result中", "diagnostic")) {
             assertFalse(logs.contains(secret));
         }

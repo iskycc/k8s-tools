@@ -27,6 +27,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
@@ -115,7 +116,9 @@ public class LoggingTest {
                     () -> K8sApiClient.builder().redisUrl(redisUrl).refreshCache(true).fromSsh(invalid, options));
         }
         String logs = logs();
-        assertTrue(logs.contains("SSH 连接成功"));
+        assertTrue(logs.contains("DEBUG com.iskycc.k8s.api.K8sApiClient - SSH 客户端初始化 "));
+        assertTrue(logs.contains("DEBUG com.iskycc.k8s.ssh.ServiceTokenFetcher - 集群凭据获取开始 "));
+        assertTrue(logs.contains("DEBUG com.iskycc.k8s.ssh.SshExecutor - SSH 连接成功 "));
         assertTrue(logs.contains("SSH 命令完成"));
         assertTrue(logs.contains("source=kubeconfig"));
         assertTrue(logs.contains("source=ssh"));
@@ -131,6 +134,7 @@ public class LoggingTest {
 
     @Test
     public void tlsFailureAndFallbackAreVisibleWithoutChangingRetryPolicy() throws Exception {
+        K8sLogging.setDebugEnabled(false);
         try (MockK8sApiServer api = new MockK8sApiServer(TOKEN)) {
             K8sApiClient fallback = K8sApiClient.builder().apiServer(api.getBaseUrl()).token(TOKEN).build();
             fallback.getVersion();
@@ -164,7 +168,7 @@ public class LoggingTest {
     }
 
     @Test
-    public void productionSwitchSuppressesAllComponentsDebugButKeepsNecessaryLogs() throws Exception {
+    public void productionSwitchHidesSuccessfulOperationsButKeepsFailures() throws Exception {
         // 测试 provider 已开启本库 DEBUG；验证开关自身能禁止输出，而非依靠 provider 过滤。
         K8sLogging.setDebugEnabled(false);
         try (MockRedisServer redis = new MockRedisServer();
@@ -178,22 +182,20 @@ public class LoggingTest {
             ServiceTokenFetcher.Options options = new ServiceTokenFetcher.Options().tokenWaitIntervalMs(1);
             K8sApiClient client = K8sApiClient.builder().redisUrl(redisUrl).fromSsh(ssh, options);
             K8sApiClient.builder().redisUrl(redisUrl).fromSsh(ssh, options);
+            K8sApiClient.builder().redisUrl(redisUrl).refreshCache(true).fromSsh(ssh, options);
             client.getVersion();
+            assertFalse(logs().contains(" com.iskycc.k8s."));
+
             api.enqueueResponse(403, BODY);
             assertThrows(K8sApiException.class, client::listNodes);
             redis.failCommand("MGET");
             assertThrows(K8sToolsException.class,
                     () -> K8sApiClient.builder().redisUrl(redisUrl).fromSsh(ssh, options));
             assertFalse(logs().contains("DEBUG com.iskycc.k8s"));
-            assertFalse(logs().contains("SSH 命令完成"));
-            assertFalse(logs().contains("API 请求开始"));
-            assertFalse(logs().contains("等待 token Secret"));
-            assertTrue(logs().contains("SSH 连接成功"));
-            assertTrue(logs().contains("source=redis"));
+            assertFalse(logs().contains("INFO com.iskycc.k8s"));
             assertTrue(logs().contains("WARN com.iskycc.k8s.api.K8sApiClient"));
             assertTrue(logs().contains("status=403"));
-            assertTrue(logs().contains("ERROR com.iskycc.k8s.ssh.RedisServiceTokenCache"));
-            assertTrue(logs().contains("stage=cache.read"));
+            assertTrue(logs().contains("ERROR com.iskycc.k8s.ssh.RedisServiceTokenCache - Redis 操作失败 operation=read"));
             assertSafe(logs());
 
             // 运行时切换立即作用于同一个已构造客户端，不需要重新获取凭据。
@@ -207,6 +209,53 @@ public class LoggingTest {
             client.getVersion();
             assertFalse(logs().contains("DEBUG com.iskycc.k8s"));
             assertEquals(4, api.getRequestCount());
+        }
+    }
+
+    @Test
+    public void redisAccessFailuresLogSafeReasonsAndDoNotStartSsh() throws Exception {
+        K8sLogging.setDebugEnabled(false);
+        try (MockRedisServer redis = new MockRedisServer()) {
+            SshConfig ssh = SshConfig.builder().host("127.0.0.1").port(1)
+                    .username("root").password(PASSWORD).passwordOnly(true).build();
+            String authenticatedUrl = "redis://:" + PASSWORD + "@127.0.0.1:" + redis.getPort() + "/0";
+            String unauthenticatedUrl = "redis://127.0.0.1:" + redis.getPort() + "/0";
+            for (String[] test : new String[][]{
+                    {"AUTH", "WRONGPASS", authenticatedUrl, "Redis 鉴权失败"},
+                    {"MGET", "NOAUTH", unauthenticatedUrl, "Redis 鉴权失败"},
+                    {"MGET", "NOPERM", authenticatedUrl, "Redis ACL 权限不足"}
+            }) {
+                output.reset();
+                redis.failCommand(test[0], test[1] + " " + BODY + " " + PASSWORD);
+                K8sToolsException failure = assertThrows(K8sToolsException.class,
+                        () -> K8sApiClient.builder().redisUrl(test[2]).fromSsh(ssh));
+                assertNotNull(failure.getCause());
+                String logs = logs();
+                assertTrue(logs.contains("ERROR com.iskycc.k8s.ssh.RedisServiceTokenCache - " + test[3]
+                        + " operation=read master=127.0.0.1 reason=" + test[1]));
+                assertEquals(1, logs.split(" ERROR com\\.iskycc\\.k8s\\.", -1).length - 1);
+                assertFalse(logs.contains("SSH 连接"));
+                assertSafe(logs);
+            }
+        }
+    }
+
+    @Test
+    public void sshAuthenticationFailureLogsOneDetailedErrorWithDebugOff() throws Exception {
+        K8sLogging.setDebugEnabled(false);
+        try (MockK8sApiServer api = new MockK8sApiServer(TOKEN);
+             MockK8sMasterServer master = new MockK8sMasterServer(MockK8sMasterServer.SaScenario.FRESH_CLUSTER,
+                     "root", PASSWORD, api.getBaseUrl(), TOKEN, api.getCaCertPem())) {
+            master.start();
+            SshConfig ssh = SshConfig.builder().host("127.0.0.1").port(master.getPort())
+                    .username("root").password("wrong-" + PASSWORD).passwordOnly(true).build();
+            assertThrows(K8sToolsException.class, () -> K8sApiClient.builder().fromSsh(ssh));
+            assertTrue(master.getExecutedCommands().isEmpty());
+            assertTrue(logs().contains("ERROR com.iskycc.k8s.ssh.SshExecutor - SSH 鉴权失败 host=127.0.0.1 port="
+                    + master.getPort() + " user=root stage=authenticate passwordOnly=true timeoutMs="));
+            assertTrue(logs().contains("errorType=SshException"));
+            assertEquals(1, logs().split(" ERROR com\\.iskycc\\.k8s\\.", -1).length - 1);
+            assertSafe(logs());
         }
     }
 

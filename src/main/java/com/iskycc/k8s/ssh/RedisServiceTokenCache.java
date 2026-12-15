@@ -8,6 +8,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import redis.clients.jedis.Jedis;
 import redis.clients.jedis.JedisPool;
+import redis.clients.jedis.exceptions.JedisAccessControlException;
+import redis.clients.jedis.exceptions.JedisDataException;
 import redis.clients.jedis.exceptions.JedisException;
 
 import java.util.List;
@@ -79,7 +81,7 @@ public final class RedisServiceTokenCache {
                     metadata.get("serviceAccountNamespace").getAsString());
         } catch (RuntimeException e) {
             // 不完整或旧格式元数据视为未命中，不输出可能含凭据的原文。
-            LOG.warn("Redis 缓存未命中 master={} reason=invalid-metadata errorType={}",
+            LogSupport.debug(LOG, "Redis 缓存未命中 master={} reason=invalid-metadata errorType={}",
                     LogSupport.field(masterIp), LogSupport.errorType(e));
             return null;
         }
@@ -97,7 +99,8 @@ public final class RedisServiceTokenCache {
             // 一个 MSET 原子更新，避免读到新 token 与旧地址的组合；覆盖时同时清除旧 TTL。
             jedis.mset(serviceTokenKey(masterIp), info.getToken(), apiServerUrlKey(masterIp),
                     info.getApiServerUrl(), metadataKey(masterIp), metadata.toString());
-            LOG.info("Redis 凭据已保存 master={} elapsedMs={}", LogSupport.field(masterIp), LogSupport.elapsedMs(started));
+            LogSupport.debug(LOG, "Redis 凭据已保存 master={} elapsedMs={}",
+                    LogSupport.field(masterIp), LogSupport.elapsedMs(started));
         } catch (JedisException e) {
             logFailure("write", masterIp, started, e);
             throw new K8sToolsException("写入 Redis 集群凭据失败", e);
@@ -109,7 +112,7 @@ public final class RedisServiceTokenCache {
         long started = System.nanoTime();
         try (Jedis jedis = pool.getResource()) {
             long deleted = jedis.del(serviceTokenKey(masterIp), apiServerUrlKey(masterIp), metadataKey(masterIp));
-            LOG.info("Redis 凭据已删除 master={} deletedKeys={} elapsedMs={}",
+            LogSupport.debug(LOG, "Redis 凭据已删除 master={} deletedKeys={} elapsedMs={}",
                     LogSupport.field(masterIp), deleted, LogSupport.elapsedMs(started));
         } catch (JedisException e) {
             logFailure("delete", masterIp, started, e);
@@ -117,8 +120,39 @@ public final class RedisServiceTokenCache {
         }
     }
 
-    private void logFailure(String operation, String masterIp, long started, Exception error) {
-        LOG.error("Redis 操作失败 operation={} master={} elapsedMs={} errorType={}",
-                operation, LogSupport.field(masterIp), LogSupport.elapsedMs(started), LogSupport.errorType(error));
+    private void logFailure(String operation, String masterIp, long started, JedisException error) {
+        String reason = accessErrorCode(error);
+        String summary = "Redis 操作失败";
+        if ("NOPERM".equals(reason)) {
+            summary = "Redis ACL 权限不足";
+        } else if (!"-".equals(reason)) {
+            summary = "Redis 鉴权失败";
+        }
+        LOG.error("{} operation={} master={} reason={} elapsedMs={} errorType={}",
+                summary, operation, LogSupport.field(masterIp), reason,
+                LogSupport.elapsedMs(started), LogSupport.errorType(error));
+    }
+
+    private static String accessErrorCode(Throwable error) {
+        for (int i = 0; i < 8 && error != null; i++, error = error.getCause()) {
+            String message = error instanceof JedisDataException ? error.getMessage() : null;
+            if (message == null) {
+                continue;
+            }
+            if (error instanceof JedisAccessControlException) {
+                // Jedis 三种访问控制错误使用同一异常类型，只取协议定义的固定错误码。
+                for (String code : new String[]{"WRONGPASS", "NOAUTH", "NOPERM"}) {
+                    if (code.equals(message) || message.startsWith(code + " ")) {
+                        return code;
+                    }
+                }
+            } else if (message.equals("ERR invalid password")) {
+                return "INVALID_PASSWORD";
+            } else if (message.equals("ERR Client sent AUTH, but no password is set")
+                    || message.startsWith("ERR AUTH <password> called without any password configured")) {
+                return "NO_PASSWORD_CONFIGURED";
+            }
+        }
+        return "-";
     }
 }
